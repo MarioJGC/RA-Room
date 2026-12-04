@@ -21,17 +21,20 @@ using UnityEngine;
 /// </summary>
 public class HandMenu : MonoBehaviour
 {
-    const float k_ShowDot = 0.65f;          // palma hacia arriba para abrir (1 = exactamente arriba)
-    const float k_HideDot = 0.4f;           // por debajo de esto se cierra (histéresis para que no parpadee)
-    const float k_HideDelay = 0.6f;         // segundos sin la palma arriba antes de cerrar (aguanta pérdidas breves)
+    const float k_ShowDot = 0.55f;          // palma hacia arriba para abrir (1 = exactamente arriba)
+    const float k_HideDot = 0.35f;          // por debajo de esto se cierra (histéresis para que no parpadee)
+    const float k_HideDelayTurned = 0.1f;   // segundos antes de cerrar si la palma ya no mira arriba
+    const float k_HideDelayLost = 0.5f;     // segundos antes de cerrar si se pierde la mano un instante
     const float k_AbovePalm = 0.05f;        // hueco entre la palma y el borde inferior del panel
     const float k_ButtonWidth = 0.14f;
     const float k_ButtonHeight = 0.04f;
     const float k_ButtonDepth = 0.01f;
     const float k_ButtonGap = 0.008f;
     const float k_PressCooldown = 0.4f;
-    const float k_FreezeDistance = 0.2f;    // con el dedo más cerca que esto del panel, el panel no se mueve
-    const float k_FollowSpeed = 12f;        // suavizado al seguir la palma
+    const float k_FreezeDepth = 0.06f;      // el panel se queda quieto con el índice a menos de esto delante...
+    const float k_FreezeMargin = 0.02f;     // ...y dentro del panel (con este margen)
+    const float k_MaxFreezeDrift = 0.12f;   // si la palma se aleja más que esto, el panel la sigue igualmente
+    const float k_FollowSpeed = 25f;        // suavizado al seguir la palma (más alto = menos retraso)
 
     static readonly Color s_PanelColor = new Color(0.08f, 0.1f, 0.14f, 1f);
     static readonly Color s_ButtonColor = new Color(0.2f, 0.45f, 0.7f, 1f);
@@ -48,6 +51,7 @@ public class HandMenu : MonoBehaviour
     readonly List<Button> m_Buttons = new List<Button>();
     Transform m_Panel;
     float m_PanelHeight;
+    float m_PanelWidth;
     TextMeshPro m_Status;
     Material m_PanelMaterial;
     Material m_ButtonMaterial;
@@ -94,17 +98,21 @@ public class HandMenu : MonoBehaviour
         var right = FindHand(Handedness.Right);
         var head = Camera.main != null ? Camera.main.transform : null;
 
-        // Abrir/cerrar según hacia dónde mira la palma izquierda.
+        // Abrir/cerrar según hacia dónde mira la palma izquierda. Si la mano se ve y la palma ya no mira arriba, se
+        // cierra casi al momento; si se pierde el seguimiento un instante, se espera un poco antes de cerrar.
         var palmUp = false;
+        var tracked = false;
         Vector3 palmCenter = default;
         if (left != null && head != null && TryGetPalm(left, out var palmNormal, out palmCenter))
         {
+            tracked = true;
             var dot = Vector3.Dot(palmNormal, Vector3.up);
             palmUp = m_Open ? dot > k_HideDot : dot > k_ShowDot;
         }
         if (palmUp)
             m_LastPalmUp = Time.unscaledTime;
-        var open = palmUp || (m_Open && Time.unscaledTime - m_LastPalmUp < k_HideDelay);
+        var hideDelay = tracked ? k_HideDelayTurned : k_HideDelayLost;
+        var open = palmUp || (m_Open && Time.unscaledTime - m_LastPalmUp < hideDelay);
         if (open != m_Open)
         {
             m_Open = open;
@@ -116,13 +124,14 @@ public class HandMenu : MonoBehaviour
         if (!m_Open)
             return;
 
-        // El panel flota encima de la palma, de cara a los ojos. Mientras el dedo está cerca o pulsando, se queda
-        // quieto para no moverse al ir a pulsar; si no, sigue a la palma con suavidad (sin temblar).
-        var busy = !m_JustOpened && (FingerNear(right) || AnyButtonActive());
-        if (palmUp && !busy)
+        // El panel flota encima de la palma, de cara a los ojos, y la sigue con un suavizado corto. Solo se queda quieto
+        // mientras el índice derecho está justo delante de los botones (a punto de pulsar) y la palma no se ha alejado.
+        // El borde inferior queda por encima de la palma para que la mano no tape el último botón.
+        var target = palmCenter + Vector3.up * (k_AbovePalm + m_PanelHeight * 0.5f);
+        var aboutToPress = !m_JustOpened && FingerAboutToPress(right)
+            && Vector3.Distance(target, m_Panel.position) < k_MaxFreezeDrift;
+        if (palmUp && !aboutToPress)
         {
-            // El borde inferior queda por encima de la palma para que la mano no tape el último botón.
-            var target = palmCenter + Vector3.up * (k_AbovePalm + m_PanelHeight * 0.5f);
             var follow = m_JustOpened ? 1f : 1f - Mathf.Exp(-k_FollowSpeed * Time.unscaledDeltaTime);
             var position = Vector3.Lerp(m_Panel.position, target, follow);
             var toPanel = position - head.position;
@@ -132,20 +141,15 @@ public class HandMenu : MonoBehaviour
         m_JustOpened = false;
     }
 
-    bool FingerNear(Hand right)
+    // El índice derecho está delante de la cara de los botones (lado del usuario, z negativa), cerca y dentro del panel.
+    bool FingerAboutToPress(Hand right)
     {
-        return right != null && right.GetJointPose(HandJointId.HandIndexTip, out var tip)
-            && Vector3.Distance(tip.position, m_Panel.position) < k_FreezeDistance + m_PanelHeight * 0.5f;
-    }
-
-    bool AnyButtonActive()
-    {
-        foreach (var button in m_Buttons)
-        {
-            if (button.Poke.State == InteractableState.Hover || button.Poke.State == InteractableState.Select)
-                return true;
-        }
-        return false;
+        if (right == null || !right.GetJointPose(HandJointId.HandIndexTip, out var tip))
+            return false;
+        var p = m_Panel.InverseTransformPoint(tip.position);
+        return Mathf.Abs(p.x) < m_PanelWidth * 0.5f + k_FreezeMargin
+            && Mathf.Abs(p.y) < m_PanelHeight * 0.5f + k_FreezeMargin
+            && p.z > -k_FreezeDepth && p.z < k_FreezeMargin;
     }
 
     void OnButtonState(Button button, InteractableStateChangeArgs args)
@@ -258,6 +262,7 @@ public class HandMenu : MonoBehaviour
         var height = titleHeight + count * rowStep + statusHeight + k_ButtonGap;
         m_PanelHeight = height;
         var width = k_ButtonWidth + 2f * k_ButtonGap;
+        m_PanelWidth = width;
 
         // Fondo un poco por detrás de los botones (z positiva = lejos del usuario).
         var background = CreateBox("Fondo", m_Panel, m_PanelMaterial);

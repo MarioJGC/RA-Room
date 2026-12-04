@@ -21,14 +21,16 @@ public class RoomFurniture : MonoBehaviour
     {
         public string Name;
         public FurnitureShape Shape;
+        public PlacementRule Rule;
         public Vector3 Size;   // metros (caja que lo envuelve: física y agarre)
         public Color Color;    // color principal
         public float Mass;     // kg
 
-        public FurnitureType(string name, FurnitureShape shape, Vector3 size, Color color, float mass)
+        public FurnitureType(string name, FurnitureShape shape, PlacementRule rule, Vector3 size, Color color, float mass)
         {
             Name = name;
             Shape = shape;
+            Rule = rule;
             Size = size;
             Color = color;
             Mass = mass;
@@ -37,17 +39,20 @@ public class RoomFurniture : MonoBehaviour
 
     public static readonly FurnitureType[] Catalog =
     {
-        new FurnitureType("Sofá", FurnitureShape.Sofa, new Vector3(1.6f, 0.8f, 0.8f), new Color(0.35f, 0.45f, 0.65f), 40f),
-        new FurnitureType("Lámpara", FurnitureShape.Lamp, new Vector3(0.22f, 0.45f, 0.22f), new Color(0.95f, 0.88f, 0.65f), 2f),
-        new FurnitureType("Cuadro", FurnitureShape.Picture, new Vector3(0.6f, 0.4f, 0.03f), new Color(0.35f, 0.65f, 0.35f), 1.5f),
-        new FurnitureType("Balda", FurnitureShape.Shelf, new Vector3(0.8f, 0.12f, 0.25f), new Color(0.65f, 0.45f, 0.28f), 3f),
-        new FurnitureType("Planta", FurnitureShape.Plant, new Vector3(0.25f, 0.5f, 0.25f), new Color(0.3f, 0.65f, 0.3f), 1.5f),
+        new FurnitureType("Sofá", FurnitureShape.Sofa, PlacementRule.Floor, new Vector3(1.6f, 0.8f, 0.8f), new Color(0.35f, 0.45f, 0.65f), 40f),
+        new FurnitureType("Lámpara", FurnitureShape.Lamp, PlacementRule.Table, new Vector3(0.22f, 0.45f, 0.22f), new Color(0.95f, 0.88f, 0.65f), 2f),
+        new FurnitureType("Cuadro", FurnitureShape.Picture, PlacementRule.Wall, new Vector3(0.6f, 0.4f, 0.03f), new Color(0.35f, 0.65f, 0.35f), 1.5f),
+        new FurnitureType("Balda", FurnitureShape.Shelf, PlacementRule.Wall, new Vector3(0.8f, 0.12f, 0.25f), new Color(0.65f, 0.45f, 0.28f), 3f),
+        new FurnitureType("Planta", FurnitureShape.Plant, PlacementRule.Table, new Vector3(0.25f, 0.5f, 0.25f), new Color(0.3f, 0.65f, 0.3f), 1.5f),
     };
 
     public static RoomFurniture Instance { get; private set; }
 
     /// <summary>La habitación está cargada y hay plantilla: ya se pueden crear muebles.</summary>
     public bool Ready { get; private set; }
+
+    /// <summary>Altura del suelo de la habitación (plano de suelo de MR Utility Kit).</summary>
+    public float FloorY => m_FloorY;
 
     /// <summary>Tipo que se creará con el próximo gesto (avanza solo; el menú podrá elegirlo).</summary>
     public int NextType { get; set; }
@@ -62,6 +67,7 @@ public class RoomFurniture : MonoBehaviour
         public FurnitureType Type;
         public Vector3 SpawnPoint;
         public int Falls;
+        public FurniturePlacement Placement;
     }
 
     readonly List<Item> m_Items = new List<Item>();
@@ -135,8 +141,11 @@ public class RoomFurniture : MonoBehaviour
             m_Items.RemoveAt(0);
         }
         var item = new Item { Body = body, Type = type, SpawnPoint = position };
+        item.Placement = body.gameObject.AddComponent<FurniturePlacement>();
+        item.Placement.Init(type.Name, type.Rule, type.Size);
         m_Items.Add(item);
         Place(item, facing);
+        item.Placement.AfterSpawn();
         Debug.Log("[RA Room] Muebles: invocado '" + type.Name + "' (" + m_Items.Count + " en la habitación).");
         return body;
     }
@@ -169,6 +178,7 @@ public class RoomFurniture : MonoBehaviour
             }
             Debug.Log("[RA Room] Muebles: '" + item.Type.Name + "' ha atravesado el suelo; vuelve a aparecer.");
             Place(item, Vector3.ProjectOnPlane(item.Body.transform.forward, Vector3.up));
+            item.Placement.AfterSpawn();
         }
     }
 
@@ -262,8 +272,11 @@ public class RoomFurniture : MonoBehaviour
         var baseY = Mathf.Max(item.SpawnPoint.y, surfaceY);
         var position = new Vector3(item.SpawnPoint.x, baseY + size.y * 0.5f + 0.02f, item.SpawnPoint.z);
         var rotation = Quaternion.LookRotation(facing.normalized, Vector3.up);
-        item.Body.linearVelocity = Vector3.zero;
-        item.Body.angularVelocity = Vector3.zero;
+        if (!item.Body.isKinematic)
+        {
+            item.Body.linearVelocity = Vector3.zero;
+            item.Body.angularVelocity = Vector3.zero;
+        }
         item.Body.transform.SetPositionAndRotation(position, rotation);
         item.Body.position = position;
         item.Body.rotation = rotation;
