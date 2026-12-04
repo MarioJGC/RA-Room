@@ -116,6 +116,9 @@ public class FurniturePlacement : MonoBehaviour
                 m_HeldPosition = transform.position;
                 m_HeldRotation = transform.rotation;
                 m_HeldScale = transform.localScale;
+                // El objeto que se coge pasa a ser el seleccionado (el que edita el menú).
+                if (RoomFurniture.Instance != null)
+                    RoomFurniture.Instance.Select(this);
             }
             ConstrainToRoom();
             ShowPreview();
@@ -264,6 +267,22 @@ public class FurniturePlacement : MonoBehaviour
             Apply(m_ValidPosition, m_ValidRotation, m_Rule == PlacementRule.Wall);
             Debug.Log("[RA Room] Colocación: '" + m_Name + "' " + where + "; vuelve a donde estaba.");
         }
+    }
+
+    /// <summary>
+    /// Coloca el objeto cerca de <paramref name="position"/> siguiendo su regla (suelo, mesa, pared). Si ahí no hay
+    /// un sitio válido, se queda en esa posición (los de suelo y mesa caen sobre lo que haya debajo).
+    /// </summary>
+    public void PlaceAt(Vector3 position, Quaternion rotation)
+    {
+        Apply(position, rotation, m_Rule == PlacementRule.Wall);
+        if (TryGetTarget(out var target, out var targetRotation, out _))
+        {
+            position = target;
+            rotation = targetRotation;
+            Apply(position, rotation, m_Rule == PlacementRule.Wall);
+        }
+        Remember(position, rotation);
     }
 
     void Apply(Vector3 position, Quaternion rotation, bool fixedInPlace)

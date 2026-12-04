@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Oculus.Interaction;
 using Oculus.Interaction.Input;
@@ -6,16 +7,19 @@ using TMPro;
 using UnityEngine;
 
 /// <summary>
-/// Catálogo de muebles en la palma de la mano izquierda.
+/// Menú en la palma de la mano izquierda.
 ///
-/// Al girar la palma izquierda hacia arriba aparece, encima de la mano, un panel con un botón por cada objeto del
-/// catálogo. Los botones se pulsan con el dedo índice de la otra mano: son botones "poke" del Interaction SDK de
-/// Meta (PokeInteractable), los mismos que usan sus menús, así que los detecta el rig de manos de la escena y el dedo
-/// virtual se detiene en la superficie del botón. Al pulsar uno, el objeto aparece delante del usuario y cae sobre lo
-/// que haya debajo.
+/// Al girar la palma izquierda hacia arriba aparece, encima de la mano, un panel con dos columnas:
+///  - Catálogo: un botón por cada objeto. Al pulsarlo, el objeto aparece delante del usuario y queda seleccionado.
+///  - Objeto: edita el objeto seleccionado (el último que se ha cogido o creado, marcado con un rombo encima):
+///    colores, acabado (mate, brillante, metálico), duplicar y borrar; y reiniciar toda la decoración.
+///
+/// Los botones se pulsan con el dedo índice de la otra mano: son botones "poke" del Interaction SDK de Meta
+/// (PokeInteractable), los mismos que usan sus menús, así que los detecta el rig de manos de la escena y el dedo
+/// virtual se detiene en la superficie del botón.
 ///
 /// La palma hacia arriba sin pellizcar no choca con el gesto del sistema de Meta (ese es pellizcar con la palma
-/// mirando a la cara), así que el catálogo se abre sin abrir el menú de Meta.
+/// mirando a la cara), así que el menú se abre sin abrir el menú de Meta.
 ///
 /// Se crea solo al cargar la escena (no hace falta añadirlo a mano).
 /// </summary>
@@ -26,10 +30,14 @@ public class HandMenu : MonoBehaviour
     const float k_HideDelayTurned = 0.1f;   // segundos antes de cerrar si la palma ya no mira arriba
     const float k_HideDelayLost = 0.5f;     // segundos antes de cerrar si se pierde la mano un instante
     const float k_AbovePalm = 0.05f;        // hueco entre la palma y el borde inferior del panel
-    const float k_ButtonWidth = 0.14f;
-    const float k_ButtonHeight = 0.04f;
+    const float k_ColumnWidth = 0.14f;
+    const float k_ButtonHeight = 0.036f;
     const float k_ButtonDepth = 0.01f;
-    const float k_ButtonGap = 0.008f;
+    const float k_Gap = 0.006f;
+    const float k_TitleHeight = 0.03f;
+    const float k_StatusHeight = 0.025f;
+    const int k_Rows = 6;
+    const int k_SwatchesPerRow = 3;
     const float k_PressCooldown = 0.4f;
     const float k_FreezeDepth = 0.06f;      // el panel se queda quieto con el índice a menos de esto delante...
     const float k_FreezeMargin = 0.02f;     // ...y dentro del panel (con este margen)
@@ -38,14 +46,21 @@ public class HandMenu : MonoBehaviour
 
     static readonly Color s_PanelColor = new Color(0.08f, 0.1f, 0.14f, 1f);
     static readonly Color s_ButtonColor = new Color(0.2f, 0.45f, 0.7f, 1f);
+    static readonly Color s_ActionColor = new Color(0.25f, 0.35f, 0.5f, 1f);
+    static readonly Color s_DangerColor = new Color(0.6f, 0.22f, 0.22f, 1f);
+    static readonly Color s_DisabledColor = new Color(0.22f, 0.24f, 0.27f, 1f);
     static readonly Color s_ButtonHoverColor = new Color(0.3f, 0.6f, 0.9f, 1f);
     static readonly Color s_ButtonPressedColor = new Color(0.35f, 0.85f, 1f, 1f);
 
     class Button
     {
         public Renderer Face;
-        public int TypeIndex;
+        public TextMeshPro Label;
         public PokeInteractable Poke;
+        public Material Normal;
+        public bool KeepColorOnHover;       // muestras de color: no cambian de color al acercar el dedo
+        public bool NeedsSelection;         // se ve apagado si no hay ningún objeto seleccionado
+        public Action OnPress;
     }
 
     readonly List<Button> m_Buttons = new List<Button>();
@@ -53,10 +68,12 @@ public class HandMenu : MonoBehaviour
     float m_PanelHeight;
     float m_PanelWidth;
     TextMeshPro m_Status;
+    TextMeshPro m_ObjectTitle;
+    Button m_FinishButton;
     Material m_PanelMaterial;
-    Material m_ButtonMaterial;
     Material m_ButtonHoverMaterial;
     Material m_ButtonPressedMaterial;
+    Material m_DisabledMaterial;
     AudioSource m_Click;
 
     Hand[] m_Hands = new Hand[0];
@@ -119,14 +136,17 @@ public class HandMenu : MonoBehaviour
             m_Panel.gameObject.SetActive(open);
             m_JustOpened = open;
             if (open)
-                UpdateStatus();
+                SetStatus(RoomFurniture.Instance != null && RoomFurniture.Instance.Ready
+                    ? "Pulsa con el índice" : "Esperando a la habitación...");
         }
         if (!m_Open)
             return;
 
+        RefreshObjectColumn();
+
         // El panel flota encima de la palma, de cara a los ojos, y la sigue con un suavizado corto. Solo se queda quieto
         // mientras el índice derecho está justo delante de los botones (a punto de pulsar) y la palma no se ha alejado.
-        // El borde inferior queda por encima de la palma para que la mano no tape el último botón.
+        // El borde inferior queda por encima de la palma para que la mano no tape la última fila.
         var target = palmCenter + Vector3.up * (k_AbovePalm + m_PanelHeight * 0.5f);
         var aboutToPress = !m_JustOpened && FingerAboutToPress(right)
             && Vector3.Distance(target, m_Panel.position) < k_MaxFreezeDrift;
@@ -139,6 +159,28 @@ public class HandMenu : MonoBehaviour
                 m_Panel.SetPositionAndRotation(position, Quaternion.LookRotation(toPanel.normalized, Vector3.up));
         }
         m_JustOpened = false;
+    }
+
+    // Título de la columna "Objeto", acabado actual y botones apagados si no hay nada seleccionado.
+    void RefreshObjectColumn()
+    {
+        var furniture = RoomFurniture.Instance;
+        var selected = furniture != null ? furniture.SelectedName : null;
+        var title = selected != null ? selected : "Coge un objeto";
+        if (m_ObjectTitle.text != title)
+            m_ObjectTitle.text = title;
+        var finish = selected != null ? "Acabado: " + furniture.SelectedFinishName : "Acabado";
+        if (m_FinishButton.Label.text != finish)
+            m_FinishButton.Label.text = finish;
+
+        foreach (var button in m_Buttons)
+        {
+            if (!button.NeedsSelection || button.Poke.State != InteractableState.Normal)
+                continue;
+            var material = selected != null ? button.Normal : m_DisabledMaterial;
+            if (button.Face.sharedMaterial != material)
+                button.Face.sharedMaterial = material;
+        }
     }
 
     // El índice derecho está delante de la cara de los botones (lado del usuario, z negativa), cerca y dentro del panel.
@@ -154,20 +196,23 @@ public class HandMenu : MonoBehaviour
 
     void OnButtonState(Button button, InteractableStateChangeArgs args)
     {
+        var enabled = !button.NeedsSelection || (RoomFurniture.Instance != null && RoomFurniture.Instance.SelectedName != null);
+        var normal = enabled ? button.Normal : m_DisabledMaterial;
         button.Face.sharedMaterial = args.NewState == InteractableState.Select ? m_ButtonPressedMaterial
-            : args.NewState == InteractableState.Hover ? m_ButtonHoverMaterial : m_ButtonMaterial;
+            : args.NewState == InteractableState.Hover && !button.KeepColorOnHover ? m_ButtonHoverMaterial : normal;
 
         if (args.NewState != InteractableState.Select || Time.unscaledTime - m_LastPress < k_PressCooldown)
             return;
         m_LastPress = Time.unscaledTime;
-        Press(button);
-    }
-
-    void Press(Button button)
-    {
         if (m_Click != null)
             m_Click.Play();
+        button.OnPress?.Invoke();
+    }
 
+    // ---------------------------------------------------------------- acciones
+
+    void SpawnFromCatalog(int typeIndex)
+    {
         var furniture = RoomFurniture.Instance;
         var head = Camera.main != null ? Camera.main.transform : null;
         if (furniture == null || !furniture.Ready || head == null)
@@ -177,21 +222,52 @@ public class HandMenu : MonoBehaviour
         }
 
         // Delante del usuario, a una distancia que depende del tamaño para que no aparezca encima de él.
-        var type = RoomFurniture.Catalog[button.TypeIndex];
+        var type = RoomFurniture.Catalog[typeIndex];
         var forward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
         if (forward.sqrMagnitude < 1e-4f)
             forward = Vector3.forward;
         forward.Normalize();
         var distance = 0.6f + Mathf.Max(type.Size.x, type.Size.z) * 0.5f;
         var spawnPoint = head.position + forward * distance + Vector3.down * 0.5f;
-        var body = furniture.Spawn(button.TypeIndex, spawnPoint, -forward);
+        var body = furniture.Spawn(typeIndex, spawnPoint, -forward);
         SetStatus(body != null ? "Añadido: " + type.Name : "No se ha podido crear " + type.Name);
     }
 
-    void UpdateStatus()
+    void SetColor(int paletteIndex)
     {
         var furniture = RoomFurniture.Instance;
-        SetStatus(furniture != null && furniture.Ready ? "Pulsa con el índice" : "Esperando a la habitación...");
+        var entry = RoomFurniture.Palette[paletteIndex];
+        SetStatus(furniture != null && furniture.SetSelectedColor(entry.Color) ? "Color: " + entry.Name : "Coge un objeto primero");
+    }
+
+    void CycleFinish()
+    {
+        var finish = RoomFurniture.Instance != null ? RoomFurniture.Instance.CycleSelectedFinish() : null;
+        SetStatus(finish != null ? "Acabado: " + finish : "Coge un objeto primero");
+    }
+
+    void Duplicate()
+    {
+        var furniture = RoomFurniture.Instance;
+        var name = furniture != null ? furniture.SelectedName : null;
+        SetStatus(furniture != null && furniture.DuplicateSelected() ? "Duplicado: " + name : "Coge un objeto primero");
+    }
+
+    void Delete()
+    {
+        var furniture = RoomFurniture.Instance;
+        var name = furniture != null ? furniture.SelectedName : null;
+        SetStatus(furniture != null && furniture.DeleteSelected() ? "Borrado: " + name : "Coge un objeto primero");
+    }
+
+    void ResetAll()
+    {
+        var furniture = RoomFurniture.Instance;
+        if (furniture == null)
+            return;
+        var count = furniture.Count;
+        furniture.ResetAll();
+        SetStatus(count > 0 ? "Decoración reiniciada" : "No hay nada que quitar");
     }
 
     void SetStatus(string text)
@@ -199,6 +275,8 @@ public class HandMenu : MonoBehaviour
         if (m_Status != null)
             m_Status.text = text;
     }
+
+    // ---------------------------------------------------------------- manos
 
     Hand FindHand(Handedness handedness)
     {
@@ -241,11 +319,14 @@ public class HandMenu : MonoBehaviour
     void BuildPanel()
     {
         m_PanelMaterial = CreateMaterial(s_PanelColor);
-        m_ButtonMaterial = CreateMaterial(s_ButtonColor);
         m_ButtonHoverMaterial = CreateMaterial(s_ButtonHoverColor);
         m_ButtonPressedMaterial = CreateMaterial(s_ButtonPressedColor);
+        m_DisabledMaterial = CreateMaterial(s_DisabledColor);
+        var catalogMaterial = CreateMaterial(s_ButtonColor);
+        var actionMaterial = CreateMaterial(s_ActionColor);
+        var dangerMaterial = CreateMaterial(s_DangerColor);
 
-        m_Panel = new GameObject("Catálogo").transform;
+        m_Panel = new GameObject("Menú de la palma").transform;
         m_Panel.SetParent(transform, false);
 
         // Clic corto al pulsar, para saber que el botón ha respondido.
@@ -255,40 +336,69 @@ public class HandMenu : MonoBehaviour
         m_Click.minDistance = 0.5f;
         m_Click.clip = CreateClickClip();
 
-        var count = RoomFurniture.Catalog.Length;
-        var rowStep = k_ButtonHeight + k_ButtonGap;
-        var titleHeight = 0.03f;
-        var statusHeight = 0.025f;
-        var height = titleHeight + count * rowStep + statusHeight + k_ButtonGap;
-        m_PanelHeight = height;
-        var width = k_ButtonWidth + 2f * k_ButtonGap;
-        m_PanelWidth = width;
+        var rowStep = k_ButtonHeight + k_Gap;
+        m_PanelHeight = k_TitleHeight + k_Rows * rowStep + k_StatusHeight + k_Gap;
+        m_PanelWidth = 2f * k_ColumnWidth + 3f * k_Gap;
+        var top = m_PanelHeight * 0.5f;
+        var leftX = -(k_ColumnWidth + k_Gap) * 0.5f;
+        var rightX = (k_ColumnWidth + k_Gap) * 0.5f;
+        float RowY(int row) => top - k_TitleHeight - k_Gap * 0.5f - rowStep * row - k_ButtonHeight * 0.5f;
 
         // Fondo un poco por detrás de los botones (z positiva = lejos del usuario).
         var background = CreateBox("Fondo", m_Panel, m_PanelMaterial);
-        background.localScale = new Vector3(width, height, 0.004f);
+        background.localScale = new Vector3(m_PanelWidth, m_PanelHeight, 0.004f);
         background.localPosition = new Vector3(0f, 0f, 0.008f);
 
-        var top = height * 0.5f;
-        CreateLabel("Título", m_Panel, "Catálogo", new Vector3(0f, top - titleHeight * 0.5f, -0.001f), 0.18f, Color.white);
-
-        for (var i = 0; i < count; i++)
+        // Columna izquierda: catálogo.
+        CreateLabel("Título catálogo", "Catálogo", new Vector3(leftX, top - k_TitleHeight * 0.5f, -0.001f), 0.16f, Color.white, k_ColumnWidth);
+        for (var i = 0; i < RoomFurniture.Catalog.Length && i < k_Rows; i++)
         {
-            var y = top - titleHeight - k_ButtonGap * 0.5f - rowStep * i - k_ButtonHeight * 0.5f;
-            var root = CreateBox("Botón " + RoomFurniture.Catalog[i].Name, m_Panel, m_ButtonMaterial);
-            root.localScale = new Vector3(k_ButtonWidth, k_ButtonHeight, k_ButtonDepth);
-            root.localPosition = new Vector3(0f, y, 0f);
-            CreateLabel("Texto", m_Panel, RoomFurniture.Catalog[i].Name,
-                new Vector3(0f, y, -k_ButtonDepth * 0.5f - 0.001f), 0.18f, Color.white);
-
-            var button = new Button { Face = root.GetComponent<Renderer>(), TypeIndex = i };
-            button.Poke = CreatePokeSurface(root);
-            button.Poke.WhenStateChanged += args => OnButtonState(button, args);
-            m_Buttons.Add(button);
+            var typeIndex = i;
+            AddButton(RoomFurniture.Catalog[i].Name, new Vector3(leftX, RowY(i), 0f), k_ColumnWidth, catalogMaterial,
+                () => SpawnFromCatalog(typeIndex));
         }
 
-        m_Status = CreateLabel("Estado", m_Panel, "", new Vector3(0f, -top + statusHeight * 0.5f, -0.001f), 0.1f,
-            new Color(0.75f, 0.85f, 0.95f));
+        // Columna derecha: objeto seleccionado.
+        m_ObjectTitle = CreateLabel("Título objeto", "", new Vector3(rightX, top - k_TitleHeight * 0.5f, -0.001f), 0.16f,
+            new Color(0.55f, 0.9f, 1f), k_ColumnWidth);
+
+        // Filas 0 y 1: muestras de color.
+        var swatchWidth = (k_ColumnWidth - (k_SwatchesPerRow - 1) * k_Gap) / k_SwatchesPerRow;
+        for (var i = 0; i < RoomFurniture.Palette.Length; i++)
+        {
+            var paletteIndex = i;
+            var row = i / k_SwatchesPerRow;
+            var column = i % k_SwatchesPerRow;
+            var x = rightX - k_ColumnWidth * 0.5f + swatchWidth * 0.5f + column * (swatchWidth + k_Gap);
+            var swatch = AddButton("", new Vector3(x, RowY(row), 0f), swatchWidth, CreateMaterial(RoomFurniture.Palette[i].Color),
+                () => SetColor(paletteIndex));
+            swatch.KeepColorOnHover = true;
+            swatch.NeedsSelection = true;
+        }
+
+        m_FinishButton = AddButton("Acabado", new Vector3(rightX, RowY(2), 0f), k_ColumnWidth, actionMaterial, CycleFinish);
+        m_FinishButton.NeedsSelection = true;
+        AddButton("Duplicar", new Vector3(rightX, RowY(3), 0f), k_ColumnWidth, actionMaterial, Duplicate).NeedsSelection = true;
+        AddButton("Borrar", new Vector3(rightX, RowY(4), 0f), k_ColumnWidth, dangerMaterial, Delete).NeedsSelection = true;
+        AddButton("Reiniciar todo", new Vector3(rightX, RowY(5), 0f), k_ColumnWidth, dangerMaterial, ResetAll);
+
+        m_Status = CreateLabel("Estado", "", new Vector3(0f, -top + k_StatusHeight * 0.5f, -0.001f), 0.1f,
+            new Color(0.75f, 0.85f, 0.95f), m_PanelWidth);
+    }
+
+    Button AddButton(string text, Vector3 localPosition, float width, Material material, Action onPress)
+    {
+        var root = CreateBox("Botón " + text, m_Panel, material);
+        root.localScale = new Vector3(width, k_ButtonHeight, k_ButtonDepth);
+        root.localPosition = localPosition;
+        var label = CreateLabel("Texto " + text, text, localPosition + new Vector3(0f, 0f, -k_ButtonDepth * 0.5f - 0.001f),
+            0.14f, Color.white, width);
+
+        var button = new Button { Face = root.GetComponent<Renderer>(), Label = label, Normal = material, OnPress = onPress };
+        button.Poke = CreatePokeSurface(root);
+        button.Poke.WhenStateChanged += args => OnButtonState(button, args);
+        m_Buttons.Add(button);
+        return button;
     }
 
     // Botón "poke" del Interaction SDK: un plano en la cara delantera del botón (la que mira al usuario, -Z), recortado
@@ -326,10 +436,10 @@ public class HandMenu : MonoBehaviour
         return go.transform;
     }
 
-    static TextMeshPro CreateLabel(string name, Transform parent, string text, Vector3 localPosition, float fontSize, Color color)
+    TextMeshPro CreateLabel(string name, string text, Vector3 localPosition, float fontSize, Color color, float width)
     {
         var go = new GameObject(name);
-        go.transform.SetParent(parent, false);
+        go.transform.SetParent(m_Panel, false);
         go.transform.localPosition = localPosition;
         var label = go.AddComponent<TextMeshPro>();
         label.text = text;
@@ -337,7 +447,7 @@ public class HandMenu : MonoBehaviour
         label.color = color;
         label.alignment = TextAlignmentOptions.Center;
         label.textWrappingMode = TextWrappingModes.NoWrap;
-        label.rectTransform.sizeDelta = new Vector2(k_ButtonWidth, k_ButtonHeight);
+        label.rectTransform.sizeDelta = new Vector2(width, k_ButtonHeight);
         return label;
     }
 

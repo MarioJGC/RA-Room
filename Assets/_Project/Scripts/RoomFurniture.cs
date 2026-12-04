@@ -9,9 +9,11 @@ using UnityEngine;
 ///
 /// Toma como plantilla el objeto que se puede coger con la mano que crea el Building Block "Grab Interaction"
 /// (el cubo de Meta, ya configurado para las manos) y, cuando se le pide desde el catálogo de la palma (HandMenu),
-/// crea a partir de él un mueble del catálogo con su tamaño y color. Los muebles tienen física: caen sobre la malla
-/// de la habitación, chocan con paredes y muebles reales y, al soltarlos, se quedan donde caen. Si alguno
-/// atraviesa el suelo, vuelve a aparecer donde se invocó.
+/// crea a partir de él un objeto del catálogo con su forma, tamaño y color. Los objetos tienen física: caen sobre la
+/// malla de la habitación y chocan con paredes y muebles reales; FurniturePlacement aplica las reglas de colocación.
+///
+/// También lleva la selección: el último objeto que se coge (o se crea) queda seleccionado, con un marcador encima,
+/// y el menú puede cambiarle el color y el acabado, duplicarlo o borrarlo, o reiniciar toda la decoración.
 ///
 /// Se crea solo al cargar la escena (no hace falta añadirlo a mano).
 /// </summary>
@@ -23,7 +25,7 @@ public class RoomFurniture : MonoBehaviour
         public FurnitureShape Shape;
         public PlacementRule Rule;
         public Vector3 Size;   // metros (caja que lo envuelve: física y agarre)
-        public Color Color;    // color principal
+        public Color Color;    // color principal (tapicería, pantalla, marco, tabla, maceta)
         public float Mass;     // kg
 
         public FurnitureType(string name, FurnitureShape shape, PlacementRule rule, Vector3 size, Color color, float mass)
@@ -41,9 +43,20 @@ public class RoomFurniture : MonoBehaviour
     {
         new FurnitureType("Sofá", FurnitureShape.Sofa, PlacementRule.Floor, new Vector3(1.6f, 0.8f, 0.8f), new Color(0.35f, 0.45f, 0.65f), 40f),
         new FurnitureType("Lámpara", FurnitureShape.Lamp, PlacementRule.Table, new Vector3(0.22f, 0.45f, 0.22f), new Color(0.95f, 0.88f, 0.65f), 2f),
-        new FurnitureType("Cuadro", FurnitureShape.Picture, PlacementRule.Wall, new Vector3(0.6f, 0.4f, 0.03f), new Color(0.35f, 0.65f, 0.35f), 1.5f),
+        new FurnitureType("Cuadro", FurnitureShape.Picture, PlacementRule.Wall, new Vector3(0.6f, 0.4f, 0.03f), new Color(0.3f, 0.2f, 0.12f), 1.5f),
         new FurnitureType("Balda", FurnitureShape.Shelf, PlacementRule.Wall, new Vector3(0.8f, 0.12f, 0.25f), new Color(0.65f, 0.45f, 0.28f), 3f),
-        new FurnitureType("Planta", FurnitureShape.Plant, PlacementRule.Table, new Vector3(0.25f, 0.5f, 0.25f), new Color(0.3f, 0.65f, 0.3f), 1.5f),
+        new FurnitureType("Planta", FurnitureShape.Plant, PlacementRule.Table, new Vector3(0.25f, 0.5f, 0.25f), new Color(0.75f, 0.4f, 0.25f), 1.5f),
+    };
+
+    /// <summary>Colores que se pueden elegir desde el menú.</summary>
+    public static readonly (string Name, Color Color)[] Palette =
+    {
+        ("Azul", new Color(0.3f, 0.45f, 0.75f)),
+        ("Rojo", new Color(0.75f, 0.22f, 0.22f)),
+        ("Verde", new Color(0.3f, 0.6f, 0.35f)),
+        ("Amarillo", new Color(0.95f, 0.8f, 0.3f)),
+        ("Blanco", new Color(0.92f, 0.92f, 0.9f)),
+        ("Madera", new Color(0.55f, 0.36f, 0.22f)),
     };
 
     public static RoomFurniture Instance { get; private set; }
@@ -54,8 +67,13 @@ public class RoomFurniture : MonoBehaviour
     /// <summary>Altura del suelo de la habitación (plano de suelo de MR Utility Kit).</summary>
     public float FloorY => m_FloorY;
 
-    /// <summary>Tipo que se creará con el próximo gesto (avanza solo; el menú podrá elegirlo).</summary>
-    public int NextType { get; set; }
+    /// <summary>Nombre del objeto seleccionado, o null si no hay ninguno.</summary>
+    public string SelectedName => m_Selected != null ? m_Selected.Type.Name : null;
+
+    /// <summary>Acabado del objeto seleccionado, o null si no hay ninguno.</summary>
+    public string SelectedFinishName => m_Selected != null ? FurnitureModels.FinishNames[m_Selected.Finish] : null;
+
+    public int Count => m_Items.Count;
 
     const int k_MaxItems = 12;            // si se supera, se borra el más antiguo
     const float k_FallLimit = 2f;         // metros por debajo del suelo para considerar que se ha caído
@@ -70,12 +88,17 @@ public class RoomFurniture : MonoBehaviour
         public Vector3 SpawnPoint;
         public int Falls;
         public FurniturePlacement Placement;
+        public List<TintedPart> Parts;
+        public Color Color;
+        public int Finish;
     }
 
     readonly List<Item> m_Items = new List<Item>();
     GameObject m_Template;
     Vector3 m_TemplateSize;
     float m_FloorY;
+    Item m_Selected;
+    Transform m_Marker;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     static void Create()
@@ -105,6 +128,7 @@ public class RoomFurniture : MonoBehaviour
         m_Template = template.gameObject;
         m_TemplateSize = MeasureRenderers(m_Template);
         m_Template.SetActive(false);
+        CreateMarker();
 
         // Esperar a que MR Utility Kit cargue la habitación y a que Effect Mesh cree la malla con colliders.
         while (MRUK.Instance == null)
@@ -116,50 +140,144 @@ public class RoomFurniture : MonoBehaviour
         yield return new WaitForSeconds(0.5f);
 
         var room = MRUK.Instance.GetCurrentRoom();
+#pragma warning disable CS0618 // FloorAnchor: la habitación tiene un solo suelo
         m_FloorY = room != null && room.FloorAnchor != null ? room.FloorAnchor.transform.position.y : 0f;
+#pragma warning restore CS0618
         CreateSafetyFloor();
         Ready = true;
         Debug.Log("[RA Room] Muebles: listos para invocar (suelo a " + m_FloorY.ToString("F2") + " m, habitación "
             + (room != null ? room.name : "sin cargar") + ").");
     }
 
+    // ---------------------------------------------------------------- crear
+
     /// <summary>
-    /// Crea el mueble <paramref name="typeIndex"/> con su base en <paramref name="position"/> (o encima de lo que
-    /// haya debajo), mirando hacia <paramref name="facing"/>. Devuelve null si aún no está listo.
+    /// Crea el objeto <paramref name="typeIndex"/> con su base en <paramref name="position"/> (o encima de lo que
+    /// haya debajo), mirando hacia <paramref name="facing"/>, y lo selecciona. Devuelve null si aún no está listo.
     /// </summary>
     public Rigidbody Spawn(int typeIndex, Vector3 position, Vector3 facing)
     {
         if (!Ready)
             return null;
         var type = Catalog[Mathf.Clamp(typeIndex, 0, Catalog.Length - 1)];
-        var body = CreateItem(type);
+        var item = CreateItem(type, position);
+        if (item == null)
+            return null;
+        Place(item, facing);
+        item.Placement.AfterSpawn();
+        Select(item);
+        Debug.Log("[RA Room] Muebles: invocado '" + type.Name + "' (" + m_Items.Count + " en la habitación).");
+        return item.Body;
+    }
+
+    Item CreateItem(FurnitureType type, Vector3 spawnPoint)
+    {
+        var body = CreateBody(type, out var parts);
         if (body == null)
             return null;
 
         if (m_Items.Count >= k_MaxItems)
-        {
-            if (m_Items[0].Body != null)
-                Destroy(m_Items[0].Body.gameObject);
-            m_Items.RemoveAt(0);
-        }
-        var item = new Item { Body = body, Type = type, SpawnPoint = position };
+            Remove(m_Items[0]);
+
+        var item = new Item { Body = body, Type = type, SpawnPoint = spawnPoint, Parts = parts, Color = type.Color };
+        FurnitureModels.ApplyLook(parts, item.Color, item.Finish);
         item.Placement = body.gameObject.AddComponent<FurniturePlacement>();
         item.Placement.Init(type.Name, type.Rule, type.Size);
         m_Items.Add(item);
-        Place(item, facing);
-        item.Placement.AfterSpawn();
-        Debug.Log("[RA Room] Muebles: invocado '" + type.Name + "' (" + m_Items.Count + " en la habitación).");
-        return body;
+        return item;
     }
 
-    /// <summary>Crea el siguiente tipo del catálogo y avanza al siguiente.</summary>
-    public Rigidbody SpawnNext(Vector3 position, Vector3 facing)
+    // ---------------------------------------------------------------- selección y menú
+
+    /// <summary>Selecciona el objeto (lo llama FurniturePlacement al cogerlo con la mano).</summary>
+    public void Select(FurniturePlacement placement)
     {
-        var body = Spawn(NextType, position, facing);
-        if (body != null)
-            NextType = (NextType + 1) % Catalog.Length;
-        return body;
+        foreach (var item in m_Items)
+        {
+            if (item.Placement == placement)
+            {
+                Select(item);
+                return;
+            }
+        }
     }
+
+    void Select(Item item)
+    {
+        m_Selected = item;
+    }
+
+    public bool SetSelectedColor(Color color)
+    {
+        if (m_Selected == null)
+            return false;
+        m_Selected.Color = color;
+        FurnitureModels.ApplyLook(m_Selected.Parts, m_Selected.Color, m_Selected.Finish);
+        return true;
+    }
+
+    /// <summary>Pasa al siguiente acabado (mate, brillante, metálico). Devuelve su nombre, o null si no hay selección.</summary>
+    public string CycleSelectedFinish()
+    {
+        if (m_Selected == null)
+            return null;
+        m_Selected.Finish = (m_Selected.Finish + 1) % FurnitureModels.FinishNames.Length;
+        FurnitureModels.ApplyLook(m_Selected.Parts, m_Selected.Color, m_Selected.Finish);
+        return FurnitureModels.FinishNames[m_Selected.Finish];
+    }
+
+    /// <summary>Crea una copia del objeto seleccionado (mismo color, acabado y tamaño) a su lado, y la selecciona.</summary>
+    public bool DuplicateSelected()
+    {
+        var source = m_Selected;
+        if (source == null || source.Body == null)
+            return false;
+        var copy = CreateItem(source.Type, source.SpawnPoint);
+        if (copy == null)
+            return false;
+
+        copy.Color = source.Color;
+        copy.Finish = source.Finish;
+        FurnitureModels.ApplyLook(copy.Parts, copy.Color, copy.Finish);
+        copy.Body.transform.localScale = source.Body.transform.localScale;
+
+        // Al lado (a la derecha del original, según hacia dónde mira), con el mismo giro.
+        var t = source.Body.transform;
+        var width = source.Placement.Size.x;
+        var position = t.position + t.right * (width + 0.05f);
+        copy.Placement.PlaceAt(position, t.rotation);
+        Select(copy);
+        Debug.Log("[RA Room] Muebles: duplicado '" + source.Type.Name + "' (" + m_Items.Count + " en la habitación).");
+        return true;
+    }
+
+    public bool DeleteSelected()
+    {
+        if (m_Selected == null)
+            return false;
+        Debug.Log("[RA Room] Muebles: borrado '" + m_Selected.Type.Name + "'.");
+        Remove(m_Selected);
+        return true;
+    }
+
+    /// <summary>Quita todos los objetos para empezar la decoración de nuevo.</summary>
+    public void ResetAll()
+    {
+        while (m_Items.Count > 0)
+            Remove(m_Items[m_Items.Count - 1]);
+        Debug.Log("[RA Room] Muebles: decoración reiniciada.");
+    }
+
+    void Remove(Item item)
+    {
+        if (item.Body != null)
+            Destroy(item.Body.gameObject);
+        m_Items.Remove(item);
+        if (m_Selected == item)
+            m_Selected = null;
+    }
+
+    // ---------------------------------------------------------------- cada frame
 
     void Update()
     {
@@ -168,20 +286,60 @@ public class RoomFurniture : MonoBehaviour
         for (var i = m_Items.Count - 1; i >= 0; i--)
         {
             var item = m_Items[i];
-            if (item.Body == null || item.Body.position.y > m_FloorY - k_FallLimit)
+            if (item.Body == null)
+            {
+                Remove(item);
+                continue;
+            }
+            if (item.Body.position.y > m_FloorY - k_FallLimit)
                 continue;
             item.Falls++;
             if (item.Falls > k_MaxFalls)
             {
                 Debug.LogWarning("[RA Room] Muebles: '" + item.Type.Name + "' sigue cayendo por debajo del suelo; se quita.");
-                Destroy(item.Body.gameObject);
-                m_Items.RemoveAt(i);
+                Remove(item);
                 continue;
             }
             Debug.Log("[RA Room] Muebles: '" + item.Type.Name + "' ha atravesado el suelo; vuelve a aparecer.");
             Place(item, Vector3.ProjectOnPlane(item.Body.transform.forward, Vector3.up));
             item.Placement.AfterSpawn();
         }
+
+        UpdateMarker();
+    }
+
+    // Marcador del objeto seleccionado: un rombo que flota y gira encima de él.
+    void CreateMarker()
+    {
+        var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        go.name = "Marcador de selección";
+        DestroyImmediate(go.GetComponent<Collider>());
+        var renderer = go.GetComponent<Renderer>();
+        var shader = Shader.Find("Universal Render Pipeline/Unlit");
+        var material = new Material(shader != null ? shader : Shader.Find("Unlit/Color"));
+        material.SetColor("_BaseColor", new Color(0.35f, 0.85f, 1f));
+        material.color = new Color(0.35f, 0.85f, 1f);
+        renderer.sharedMaterial = material;
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        m_Marker = go.transform;
+        m_Marker.SetParent(transform, false);
+        m_Marker.localScale = Vector3.one * 0.04f;
+        go.SetActive(false);
+    }
+
+    void UpdateMarker()
+    {
+        if (m_Marker == null)
+            return;
+        var visible = m_Selected != null && m_Selected.Body != null;
+        if (m_Marker.gameObject.activeSelf != visible)
+            m_Marker.gameObject.SetActive(visible);
+        if (!visible)
+            return;
+        var top = m_Selected.Body.transform.position.y + m_Selected.Placement.Size.y * 0.5f;
+        var bob = Mathf.Sin(Time.time * 3f) * 0.015f;
+        m_Marker.position = new Vector3(m_Selected.Body.transform.position.x, top + 0.1f + bob, m_Selected.Body.transform.position.z);
+        m_Marker.rotation = Quaternion.Euler(45f, Time.time * 90f, 45f);
     }
 
     // La malla de la habitación puede tener agujeros en el suelo (zonas que no se escanearon bien, por ejemplo donde
@@ -196,8 +354,11 @@ public class RoomFurniture : MonoBehaviour
         box.size = new Vector3(200f, thickness, 200f);
     }
 
-    Rigidbody CreateItem(FurnitureType type)
+    // ---------------------------------------------------------------- construcción de un objeto
+
+    Rigidbody CreateBody(FurnitureType type, out List<TintedPart> parts)
     {
+        parts = null;
         var go = Instantiate(m_Template, m_Template.transform.parent);
         go.name = type.Name;
 
@@ -210,18 +371,13 @@ public class RoomFurniture : MonoBehaviour
 
         // Se oculta el cubo de la plantilla y se pone la forma del objeto (sofá, lámpara...) en su lugar. Las piezas
         // van en un hijo que deshace la escala del objeto, para poder construirlas en metros.
-        Material material = null;
         foreach (var renderer in go.GetComponentsInChildren<Renderer>(true))
-        {
-            if (material == null)
-                material = renderer.sharedMaterial;
             renderer.enabled = false;
-        }
         var model = new GameObject("Modelo").transform;
         model.SetParent(go.transform, false);
         var rootScale = go.transform.localScale;
         model.localScale = new Vector3(1f / rootScale.x, 1f / rootScale.y, 1f / rootScale.z);
-        FurnitureModels.Build(type.Shape, model, type.Size, type.Color, material);
+        parts = FurnitureModels.Build(type.Shape, model, type.Size, type.Color);
 
         var body = go.GetComponent<Rigidbody>();
         if (body == null)
@@ -286,7 +442,7 @@ public class RoomFurniture : MonoBehaviour
     {
         if (facing.sqrMagnitude < 1e-4f)
             facing = Vector3.forward;
-        var size = item.Type.Size;
+        var size = item.Placement.Size;
         var top = item.SpawnPoint + Vector3.up * 0.05f;
 
         var surfaceY = m_FloorY;
