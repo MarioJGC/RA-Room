@@ -1,5 +1,6 @@
 using Meta.XR.MRUtilityKit;
 using Oculus.Interaction;
+using TMPro;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -40,15 +41,17 @@ public class FurniturePlacement : MonoBehaviour
 
     string m_Name;
     PlacementRule m_Rule;
-    Vector3 m_Size;
+    Vector3 m_BaseSize;
+    float m_BaseScale;
     Rigidbody m_Body;
     Grabbable m_Grabbable;
     Collider[] m_OwnColliders;
     readonly RaycastHit[] m_Hits = new RaycastHit[16];
     static readonly Collider[] s_Overlaps = new Collider[32];
 
-    Vector3 m_HeldPosition;      // última posición permitida mientras se arrastra
+    Vector3 m_HeldPosition;      // última posición, giro y tamaño permitidos mientras se arrastra
     Quaternion m_HeldRotation;
+    Vector3 m_HeldScale;
 
     bool m_WasGrabbed;
     bool m_HasValidPose;
@@ -58,13 +61,23 @@ public class FurniturePlacement : MonoBehaviour
     Transform m_Preview;
     Renderer m_PreviewRenderer;
 
+    TextMeshPro m_ScaleLabel;
+    float m_ShowScaleUntil;
+
     public PlacementRule Rule => m_Rule;
+
+    /// <summary>Cuánto se ha escalado con las dos manos (1 = tamaño original).</summary>
+    public float ScaleFactor => transform.localScale.x / m_BaseScale;
+
+    /// <summary>Tamaño actual en metros (caja que lo envuelve).</summary>
+    public Vector3 Size => m_BaseSize * ScaleFactor;
 
     public void Init(string displayName, PlacementRule rule, Vector3 size)
     {
         m_Name = displayName;
         m_Rule = rule;
-        m_Size = size;
+        m_BaseSize = size;
+        m_BaseScale = Mathf.Max(transform.localScale.x, 1e-4f);
         m_Body = GetComponent<Rigidbody>();
         m_Grabbable = GetComponent<Grabbable>();
         m_OwnColliders = GetComponentsInChildren<Collider>(true);
@@ -102,6 +115,7 @@ public class FurniturePlacement : MonoBehaviour
             {
                 m_HeldPosition = transform.position;
                 m_HeldRotation = transform.rotation;
+                m_HeldScale = transform.localScale;
             }
             ConstrainToRoom();
             ShowPreview();
@@ -111,6 +125,37 @@ public class FurniturePlacement : MonoBehaviour
             OnReleased();
         }
         m_WasGrabbed = grabbed;
+        UpdateScaleLabel();
+    }
+
+    // Mientras se escala con las dos manos, encima del objeto se ve su tamaño respecto al original (p. ej. "150 %").
+    void UpdateScaleLabel()
+    {
+        var show = Time.unscaledTime < m_ShowScaleUntil;
+        if (!show)
+        {
+            if (m_ScaleLabel != null && m_ScaleLabel.gameObject.activeSelf)
+                m_ScaleLabel.gameObject.SetActive(false);
+            return;
+        }
+        if (m_ScaleLabel == null)
+        {
+            var go = new GameObject("Tamaño " + m_Name);
+            m_ScaleLabel = go.AddComponent<TextMeshPro>();
+            m_ScaleLabel.fontSize = 0.6f;
+            m_ScaleLabel.alignment = TextAlignmentOptions.Center;
+            m_ScaleLabel.textWrappingMode = TextWrappingModes.NoWrap;
+            m_ScaleLabel.color = Color.white;
+            m_ScaleLabel.outlineWidth = 0.2f;
+            m_ScaleLabel.outlineColor = Color.black;
+        }
+        if (!m_ScaleLabel.gameObject.activeSelf)
+            m_ScaleLabel.gameObject.SetActive(true);
+        m_ScaleLabel.text = Mathf.RoundToInt(ScaleFactor * 100f) + " %";
+        var position = transform.position + Vector3.up * (Size.y * 0.5f + 0.1f);
+        var camera = Camera.main;
+        var rotation = camera != null ? Quaternion.LookRotation(position - camera.transform.position, Vector3.up) : Quaternion.identity;
+        m_ScaleLabel.transform.SetPositionAndRotation(position, rotation);
     }
 
     // ---------------------------------------------------------------- colisión con la malla al arrastrar
@@ -145,14 +190,26 @@ public class FurniturePlacement : MonoBehaviour
 
         if (position != desiredPosition || rotation != desiredRotation)
             transform.SetPositionAndRotation(position, rotation);
+
+        // Al agrandarlo con las dos manos tampoco puede meterse en la habitación: si pasa, vuelve al tamaño anterior.
+        if (transform.localScale != m_HeldScale && OverlapsRoom(position, rotation))
+        {
+            var newScale = transform.localScale;
+            transform.localScale = m_HeldScale;
+            if (OverlapsRoom(position, rotation))
+                transform.localScale = newScale;   // ya chocaba antes: no se bloquea
+        }
+        if (transform.localScale != m_HeldScale)
+            m_ShowScaleUntil = Time.unscaledTime + 1.5f;
         m_HeldPosition = position;
         m_HeldRotation = rotation;
+        m_HeldScale = transform.localScale;
     }
 
     bool TryCastAgainstRoom(Vector3 from, Quaternion rotation, Vector3 direction, float distance, out float hitDistance)
     {
         hitDistance = float.MaxValue;
-        var halfExtents = m_Size * 0.5f * 0.98f;
+        var halfExtents = Size * 0.5f * 0.98f;
         var count = Physics.BoxCastNonAlloc(from, halfExtents, direction, m_Hits, rotation, distance, ~0,
             QueryTriggerInteraction.Ignore);
         for (var i = 0; i < count; i++)
@@ -169,7 +226,7 @@ public class FurniturePlacement : MonoBehaviour
     /// <summary>¿El objeto, en esa posición, se mete dentro de la habitación escaneada (con algo de tolerancia)?</summary>
     bool OverlapsRoom(Vector3 position, Quaternion rotation)
     {
-        var halfExtents = Vector3.Max(m_Size * 0.5f - Vector3.one * k_OverlapTolerance, Vector3.one * 0.005f);
+        var halfExtents = Vector3.Max(Size * 0.5f - Vector3.one * k_OverlapTolerance, Vector3.one * 0.005f);
         var count = Physics.OverlapBoxNonAlloc(position, halfExtents, s_Overlaps, rotation, ~0, QueryTriggerInteraction.Ignore);
         for (var i = 0; i < count; i++)
         {
@@ -187,6 +244,8 @@ public class FurniturePlacement : MonoBehaviour
     {
         if (m_Preview != null)
             Destroy(m_Preview.gameObject);
+        if (m_ScaleLabel != null)
+            Destroy(m_ScaleLabel.gameObject);
     }
 
     // ---------------------------------------------------------------- soltar
@@ -252,7 +311,7 @@ public class FurniturePlacement : MonoBehaviour
     bool TryGetSurfaceTarget(out Vector3 position, out Quaternion rotation, out string where)
     {
         var upright = Quaternion.LookRotation(HorizontalForward(), Vector3.up);
-        var half = m_Size.y * 0.5f;
+        var half = Size.y * 0.5f;
         switch (m_Rule)
         {
             case PlacementRule.Floor:
@@ -373,7 +432,7 @@ public class FurniturePlacement : MonoBehaviour
         if (Vector3.Dot(normalOut, head - bestPoint) < 0f)
             normalOut = -normalOut;
 
-        position = bestPoint + normalOut * (m_Size.z * 0.5f + k_WallGap);
+        position = bestPoint + normalOut * (Size.z * 0.5f + k_WallGap);
         rotation = Quaternion.LookRotation(normalOut, Vector3.up);
         return true;
     }
@@ -416,7 +475,7 @@ public class FurniturePlacement : MonoBehaviour
             rotation = transform.rotation;
         }
         m_Preview.SetPositionAndRotation(position, rotation);
-        m_Preview.localScale = m_Size * 1.02f;
+        m_Preview.localScale = Size * 1.02f;
         m_PreviewRenderer.sharedMaterial = valid ? s_ValidMaterial : s_InvalidMaterial;
         if (!m_Preview.gameObject.activeSelf)
             m_Preview.gameObject.SetActive(true);

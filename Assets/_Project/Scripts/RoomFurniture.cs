@@ -60,6 +60,8 @@ public class RoomFurniture : MonoBehaviour
     const int k_MaxItems = 12;            // si se supera, se borra el más antiguo
     const float k_FallLimit = 2f;         // metros por debajo del suelo para considerar que se ha caído
     const int k_MaxFalls = 3;             // caídas seguidas antes de quitar el mueble
+    const float k_MinScale = 0.5f;        // tamaño mínimo y máximo al escalar con las dos manos (respecto al original)
+    const float k_MaxScale = 2f;
 
     class Item
     {
@@ -248,11 +250,36 @@ public class RoomFurniture : MonoBehaviour
         {
             grabbable.InjectOptionalKinematicWhileSelected(true);
             grabbable.InjectOptionalThrowWhenUnselected(true);
+
+            // Con una mano: mover y girar (solo alrededor del eje vertical, el mueble siempre de pie).
+            // Con las dos: además, cambiar el tamaño separando o juntando las manos (entre la mitad y el doble).
+            var transformer = go.AddComponent<GrabFreeTransformer>();
+            transformer.InjectOptionalRotationConstraints(new TransformerUtils.RotationConstraints
+            {
+                XAxis = Locked(0f, 0f),
+                YAxis = new TransformerUtils.ConstrainedAxis(),
+                ZAxis = Locked(0f, 0f),
+            });
+            transformer.InjectOptionalScaleConstraints(new TransformerUtils.ScaleConstraints
+            {
+                ConstraintsAreRelative = true,
+                XAxis = Locked(k_MinScale, k_MaxScale),
+                YAxis = Locked(k_MinScale, k_MaxScale),
+                ZAxis = Locked(k_MinScale, k_MaxScale),
+            });
+            grabbable.InjectOptionalOneGrabTransformer(transformer);
+            grabbable.InjectOptionalTwoGrabTransformer(transformer);
         }
 
         go.SetActive(true);
         return body;
     }
+
+    static TransformerUtils.ConstrainedAxis Locked(float min, float max) => new TransformerUtils.ConstrainedAxis
+    {
+        ConstrainAxis = true,
+        AxisRange = new TransformerUtils.FloatRange { Min = min, Max = max },
+    };
 
     // En el punto de invocación, apoyado encima de la primera superficie que haya debajo (suelo, mesa, malla...).
     void Place(Item item, Vector3 facing)
