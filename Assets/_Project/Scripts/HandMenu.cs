@@ -70,11 +70,14 @@ public class HandMenu : MonoBehaviour
     TextMeshPro m_Status;
     TextMeshPro m_ObjectTitle;
     Button m_FinishButton;
+    Button m_OcclusionButton;
     Material m_PanelMaterial;
     Material m_ButtonHoverMaterial;
     Material m_ButtonPressedMaterial;
     Material m_DisabledMaterial;
     AudioSource m_Click;
+    TextMeshPro m_Hint;
+    bool m_HintDone;
 
     Hand[] m_Hands = new Hand[0];
     float m_NextHandSearch;
@@ -94,6 +97,7 @@ public class HandMenu : MonoBehaviour
     {
         BuildPanel();
         m_Panel.gameObject.SetActive(false);
+        BuildHint();
 
         var pokers = FindObjectsByType<PokeInteractor>(FindObjectsInactive.Include);
         if (pokers.Length == 0)
@@ -130,9 +134,12 @@ public class HandMenu : MonoBehaviour
             m_LastPalmUp = Time.unscaledTime;
         var hideDelay = tracked ? k_HideDelayTurned : k_HideDelayLost;
         var open = palmUp || (m_Open && Time.unscaledTime - m_LastPalmUp < hideDelay);
+        UpdateHint(head);
         if (open != m_Open)
         {
             m_Open = open;
+            if (open)
+                m_HintDone = true;
             m_Panel.gameObject.SetActive(open);
             m_JustOpened = open;
             if (open)
@@ -159,6 +166,48 @@ public class HandMenu : MonoBehaviour
                 m_Panel.SetPositionAndRotation(position, Quaternion.LookRotation(toPanel.normalized, Vector3.up));
         }
         m_JustOpened = false;
+    }
+
+    // ---------------------------------------------------------------- instrucciones al empezar
+
+    // Texto flotante delante del usuario con lo básico; desaparece la primera vez que se abre el menú.
+    void BuildHint()
+    {
+        var go = new GameObject("Instrucciones");
+        go.transform.SetParent(transform, false);
+        m_Hint = go.AddComponent<TextMeshPro>();
+        m_Hint.text = "<b>RA Room</b>\n"
+            + "Gira la <b>palma izquierda hacia arriba</b> para abrir el menú\n"
+            + "y pulsa los botones con el <b>índice derecho</b>.\n"
+            + "<size=70%>Coge los objetos con la mano · con las dos manos, cambia su tamaño</size>";
+        m_Hint.fontSize = 0.35f;
+        m_Hint.alignment = TextAlignmentOptions.Center;
+        m_Hint.textWrappingMode = TextWrappingModes.NoWrap;
+        m_Hint.color = Color.white;
+        m_Hint.outlineWidth = 0.15f;
+        m_Hint.outlineColor = new Color(0f, 0f, 0f, 0.8f);
+        m_Hint.rectTransform.sizeDelta = new Vector2(1.2f, 0.4f);
+        go.SetActive(false);
+    }
+
+    // Sigue la mirada con suavidad, a 1,2 m y algo por debajo de los ojos.
+    void UpdateHint(Transform head)
+    {
+        if (m_Hint == null)
+            return;
+        var show = !m_HintDone && head != null;
+        if (m_Hint.gameObject.activeSelf != show)
+            m_Hint.gameObject.SetActive(show);
+        if (!show)
+            return;
+        var forward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+        if (forward.sqrMagnitude < 1e-4f)
+            return;
+        var target = head.position + forward.normalized * 1.2f + Vector3.down * 0.15f;
+        var t = m_Hint.transform;
+        var first = t.position == Vector3.zero;
+        t.position = first ? target : Vector3.Lerp(t.position, target, 1f - Mathf.Exp(-3f * Time.unscaledDeltaTime));
+        t.rotation = Quaternion.LookRotation(t.position - head.position, Vector3.up);
     }
 
     // Título de la columna "Objeto", acabado actual y botones apagados si no hay nada seleccionado.
@@ -268,6 +317,26 @@ public class HandMenu : MonoBehaviour
         var count = furniture.Count;
         furniture.ResetAll();
         SetStatus(count > 0 ? "Decoración reiniciada" : "No hay nada que quitar");
+    }
+
+    void ToggleOcclusion()
+    {
+        var occlusion = OcclusionController.Instance;
+        if (occlusion == null)
+        {
+            SetStatus("Oclusión no disponible");
+            return;
+        }
+        var on = occlusion.Toggle();
+        m_OcclusionButton.Label.text = OcclusionText();
+        SetStatus(!on ? "Oclusión desactivada"
+            : occlusion.Ready ? "Oclusión activada" : "Oclusión activada (aún sin malla)");
+    }
+
+    static string OcclusionText()
+    {
+        var occlusion = OcclusionController.Instance;
+        return "Oclusión: " + (occlusion == null || occlusion.Enabled ? "Sí" : "No");
     }
 
     void SetStatus(string text)
@@ -381,6 +450,10 @@ public class HandMenu : MonoBehaviour
         AddButton("Duplicar", new Vector3(rightX, RowY(3), 0f), k_ColumnWidth, actionMaterial, Duplicate).NeedsSelection = true;
         AddButton("Borrar", new Vector3(rightX, RowY(4), 0f), k_ColumnWidth, dangerMaterial, Delete).NeedsSelection = true;
         AddButton("Reiniciar todo", new Vector3(rightX, RowY(5), 0f), k_ColumnWidth, dangerMaterial, ResetAll);
+
+        // Última fila de la columna izquierda: activar/desactivar la oclusión para comparar.
+        m_OcclusionButton = AddButton(OcclusionText(), new Vector3(leftX, RowY(k_Rows - 1), 0f), k_ColumnWidth, actionMaterial,
+            ToggleOcclusion);
 
         m_Status = CreateLabel("Estado", "", new Vector3(0f, -top + k_StatusHeight * 0.5f, -0.001f), 0.1f,
             new Color(0.75f, 0.85f, 0.95f), m_PanelWidth);

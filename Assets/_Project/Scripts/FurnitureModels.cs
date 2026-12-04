@@ -38,6 +38,7 @@ public static class FurnitureModels
     static readonly int s_BaseColorId = Shader.PropertyToID("_BaseColor");
     static readonly int s_ColorId = Shader.PropertyToID("_Color");
     static readonly int s_SmoothnessId = Shader.PropertyToID("_Smoothness");
+    static readonly int s_GlossinessId = Shader.PropertyToID("_Glossiness");
     static readonly int s_MetallicId = Shader.PropertyToID("_Metallic");
 
     static readonly Color s_DarkWood = new Color(0.25f, 0.16f, 0.1f);
@@ -56,7 +57,10 @@ public static class FurnitureModels
         public static Paint MainColor(float shade = 0f) => new Paint { Main = true, Shade = shade };
     }
 
-    /// <summary>Material compartido de todas las piezas (URP Lit: admite color, brillo y metal por pieza).</summary>
+    /// <summary>
+    /// Material compartido de todas las piezas (URP Lit: admite color, brillo y metal por pieza). La oclusión con
+    /// objetos reales la hace la malla de la habitación (OcclusionController), así que no hace falta un shader especial.
+    /// </summary>
     public static Material SharedMaterial
     {
         get
@@ -196,6 +200,7 @@ public static class FurnitureModels
             block.SetColor(s_BaseColorId, c);
             block.SetColor(s_ColorId, c);
             block.SetFloat(s_SmoothnessId, s_FinishSmoothness[finish]);
+            block.SetFloat(s_GlossinessId, s_FinishSmoothness[finish]);
             block.SetFloat(s_MetallicId, s_FinishMetallic[finish]);
             part.Renderer.SetPropertyBlock(block);
         }
@@ -233,6 +238,7 @@ public static class FurnitureModels
         block.SetColor(s_BaseColorId, paint.Fixed);
         block.SetColor(s_ColorId, paint.Fixed);
         block.SetFloat(s_SmoothnessId, 0.15f);
+        block.SetFloat(s_GlossinessId, 0.15f);
         block.SetFloat(s_MetallicId, 0f);
         renderer.SetPropertyBlock(block);
     }
