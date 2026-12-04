@@ -30,6 +30,8 @@ public class FurniturePlacement : MonoBehaviour
     const float k_WallGap = 0.003f;          // separación con la pared (evita parpadeos)
     const float k_SurfaceGap = 0.005f;       // separación con la superficie de apoyo
     const float k_DownSearch = 3f;           // distancia de búsqueda hacia abajo (mesa, suelo)
+    const float k_Skin = 0.005f;             // al chocar con la habitación, se para a esta distancia
+    const float k_OverlapTolerance = 0.03f;  // la malla escaneada tiene bultos de unos cm: se toleran al validar
 
     const MRUKAnchor.SceneLabels k_WallLabels = MRUKAnchor.SceneLabels.WALL_FACE | MRUKAnchor.SceneLabels.INVISIBLE_WALL_FACE;
 
@@ -43,6 +45,10 @@ public class FurniturePlacement : MonoBehaviour
     Grabbable m_Grabbable;
     Collider[] m_OwnColliders;
     readonly RaycastHit[] m_Hits = new RaycastHit[16];
+    static readonly Collider[] s_Overlaps = new Collider[32];
+
+    Vector3 m_HeldPosition;      // última posición permitida mientras se arrastra
+    Quaternion m_HeldRotation;
 
     bool m_WasGrabbed;
     bool m_HasValidPose;
@@ -68,7 +74,11 @@ public class FurniturePlacement : MonoBehaviour
     public void AfterSpawn()
     {
         if (m_Rule != PlacementRule.Wall)
+        {
+            // Si luego se suelta en un sitio no válido, vuelve aquí (y cae sobre lo que haya debajo).
+            Remember(transform.position, transform.rotation);
             return;
+        }
         if (TryGetWallInFront(out var position, out var rotation, out var anchor))
         {
             Apply(position, rotation, true);
@@ -81,15 +91,97 @@ public class FurniturePlacement : MonoBehaviour
         }
     }
 
-    void Update()
+    // La mano mueve el objeto durante Update (Interaction SDK); aquí, después, se corrige ese movimiento para que no
+    // atraviese la habitación y se actualiza la silueta.
+    void LateUpdate()
     {
         var grabbed = m_Grabbable != null && m_Grabbable.SelectingPointsCount > 0;
         if (grabbed)
+        {
+            if (!m_WasGrabbed)
+            {
+                m_HeldPosition = transform.position;
+                m_HeldRotation = transform.rotation;
+            }
+            ConstrainToRoom();
             ShowPreview();
+        }
         else if (m_WasGrabbed)
+        {
             OnReleased();
+        }
         m_WasGrabbed = grabbed;
     }
+
+    // ---------------------------------------------------------------- colisión con la malla al arrastrar
+
+    // El objeto va de la última posición permitida hacia donde lo lleva la mano. Si por el camino choca con la malla de
+    // la habitación (paredes, muebles reales, suelo), se para justo en el contacto: sigue el contorno escaneado.
+    void ConstrainToRoom()
+    {
+        var desiredPosition = transform.position;
+        var desiredRotation = transform.rotation;
+        var from = m_HeldPosition;
+        var position = desiredPosition;
+
+        var delta = desiredPosition - from;
+        var distance = delta.magnitude;
+        if (distance > 1e-4f)
+        {
+            var direction = delta / distance;
+            if (TryCastAgainstRoom(from, desiredRotation, direction, distance, out var hitDistance))
+                position = from + direction * Mathf.Max(0f, hitDistance - k_Skin);
+        }
+
+        // Si al girarlo se mete en la habitación, se mantiene el giro anterior (o, si aun así choca, se queda quieto).
+        // Si ya estaba metido (por ejemplo, al cogerlo), se le deja moverse para que pueda salir.
+        var rotation = desiredRotation;
+        if (OverlapsRoom(position, rotation) && !OverlapsRoom(m_HeldPosition, m_HeldRotation))
+        {
+            rotation = m_HeldRotation;
+            if (OverlapsRoom(position, rotation))
+                position = m_HeldPosition;
+        }
+
+        if (position != desiredPosition || rotation != desiredRotation)
+            transform.SetPositionAndRotation(position, rotation);
+        m_HeldPosition = position;
+        m_HeldRotation = rotation;
+    }
+
+    bool TryCastAgainstRoom(Vector3 from, Quaternion rotation, Vector3 direction, float distance, out float hitDistance)
+    {
+        hitDistance = float.MaxValue;
+        var halfExtents = m_Size * 0.5f * 0.98f;
+        var count = Physics.BoxCastNonAlloc(from, halfExtents, direction, m_Hits, rotation, distance, ~0,
+            QueryTriggerInteraction.Ignore);
+        for (var i = 0; i < count; i++)
+        {
+            var hit = m_Hits[i];
+            // Distancia 0 = ya estaba tocándolo al empezar: no bloquea (así se puede despegar).
+            if (hit.distance <= 0f || !IsRoom(hit.collider))
+                continue;
+            hitDistance = Mathf.Min(hitDistance, hit.distance);
+        }
+        return hitDistance < float.MaxValue;
+    }
+
+    /// <summary>¿El objeto, en esa posición, se mete dentro de la habitación escaneada (con algo de tolerancia)?</summary>
+    bool OverlapsRoom(Vector3 position, Quaternion rotation)
+    {
+        var halfExtents = Vector3.Max(m_Size * 0.5f - Vector3.one * k_OverlapTolerance, Vector3.one * 0.005f);
+        var count = Physics.OverlapBoxNonAlloc(position, halfExtents, s_Overlaps, rotation, ~0, QueryTriggerInteraction.Ignore);
+        for (var i = 0; i < count; i++)
+        {
+            if (IsRoom(s_Overlaps[i]))
+                return true;
+        }
+        return false;
+    }
+
+    // La habitación: colliders sin cuerpo físico (malla de Effect Mesh, suelo de seguridad). Los muebles virtuales
+    // tienen Rigidbody y no cuentan (se pueden apilar unos sobre otros).
+    bool IsRoom(Collider collider) => collider != null && collider.attachedRigidbody == null && !IsOwnCollider(collider);
 
     void OnDestroy()
     {
@@ -111,7 +203,7 @@ public class FurniturePlacement : MonoBehaviour
         else if (m_HasValidPose)
         {
             Apply(m_ValidPosition, m_ValidRotation, m_Rule == PlacementRule.Wall);
-            Debug.Log("[RA Room] Colocación: '" + m_Name + "' no tiene una pared cerca; vuelve a donde estaba.");
+            Debug.Log("[RA Room] Colocación: '" + m_Name + "' " + where + "; vuelve a donde estaba.");
         }
     }
 
@@ -137,8 +229,27 @@ public class FurniturePlacement : MonoBehaviour
 
     // ---------------------------------------------------------------- dónde quedaría
 
-    /// <summary>Sitio donde quedaría el objeto si se soltara ahora. False si no hay un sitio válido.</summary>
+    /// <summary>
+    /// Sitio donde quedaría el objeto si se soltara ahora. False si no hay un sitio válido: no hay superficie que lo
+    /// admita (un cuadro lejos de las paredes) o el sitio se mete dentro de un objeto real escaneado.
+    /// <paramref name="where"/> describe el sitio o, si no vale, el motivo.
+    /// </summary>
     bool TryGetTarget(out Vector3 position, out Quaternion rotation, out string where)
+    {
+        if (!TryGetSurfaceTarget(out position, out rotation, out where))
+        {
+            where = "no tiene una pared cerca";
+            return false;
+        }
+        if (OverlapsRoom(position, rotation))
+        {
+            where = "se metería dentro de un objeto real";
+            return false;
+        }
+        return true;
+    }
+
+    bool TryGetSurfaceTarget(out Vector3 position, out Quaternion rotation, out string where)
     {
         var upright = Quaternion.LookRotation(HorizontalForward(), Vector3.up);
         var half = m_Size.y * 0.5f;
