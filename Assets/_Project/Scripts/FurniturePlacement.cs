@@ -9,7 +9,8 @@ public enum PlacementRule
 {
     Floor,   // en el suelo (sofá)
     Table,   // encima de una mesa o de lo que haya debajo: suelo, balda... (lámpara, planta)
-    Wall,    // pegado a una pared, mirando a la habitación (cuadro, balda)
+    Wall,    // pegado a una pared, mirando a la habitación (cuadro, balda, canasta, diana)
+    Free,    // sin regla: se suelta o se lanza y queda donde caiga (pelota, dardo)
 }
 
 /// <summary>
@@ -121,10 +122,12 @@ public class FurniturePlacement : MonoBehaviour
                     RoomFurniture.Instance.Select(this);
             }
             ConstrainToRoom();
-            ShowPreview();
+            if (m_Rule != PlacementRule.Free)
+                ShowPreview();
         }
-        else if (m_WasGrabbed)
+        else if (m_WasGrabbed && m_Rule != PlacementRule.Free)
         {
+            // La pelota no se recoloca al soltarla: así conserva la velocidad del lanzamiento.
             OnReleased();
         }
         m_WasGrabbed = grabbed;
@@ -366,6 +369,14 @@ public class FurniturePlacement : MonoBehaviour
                 }
                 position = p;
                 rotation = upright;
+                where = "donde se ha soltado";
+                return true;
+            }
+
+            case PlacementRule.Free:
+            {
+                position = transform.position;
+                rotation = transform.rotation;
                 where = "donde se ha soltado";
                 return true;
             }

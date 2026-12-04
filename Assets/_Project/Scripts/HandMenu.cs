@@ -36,7 +36,7 @@ public class HandMenu : MonoBehaviour
     const float k_Gap = 0.006f;
     const float k_TitleHeight = 0.03f;
     const float k_StatusHeight = 0.025f;
-    const int k_Rows = 6;
+    const int k_Rows = 7;
     const int k_SwatchesPerRow = 3;
     const float k_PressCooldown = 0.4f;
     const float k_FreezeDepth = 0.06f;      // el panel se queda quieto con el índice a menos de esto delante...
@@ -418,13 +418,15 @@ public class HandMenu : MonoBehaviour
         background.localScale = new Vector3(m_PanelWidth, m_PanelHeight, 0.004f);
         background.localPosition = new Vector3(0f, 0f, 0.008f);
 
-        // Columna izquierda: catálogo.
+        // Columna izquierda: catálogo, dos objetos por fila (la última fila es para la oclusión).
         CreateLabel("Título catálogo", "Catálogo", new Vector3(leftX, top - k_TitleHeight * 0.5f, -0.001f), 0.16f, Color.white, k_ColumnWidth);
-        for (var i = 0; i < RoomFurniture.Catalog.Length && i < k_Rows; i++)
+        var catalogWidth = (k_ColumnWidth - k_Gap) * 0.5f;
+        for (var i = 0; i < RoomFurniture.Catalog.Length && i < (k_Rows - 1) * 2; i++)
         {
             var typeIndex = i;
-            AddButton(RoomFurniture.Catalog[i].Name, new Vector3(leftX, RowY(i), 0f), k_ColumnWidth, catalogMaterial,
-                () => SpawnFromCatalog(typeIndex));
+            var x = leftX - k_ColumnWidth * 0.5f + catalogWidth * 0.5f + (i % 2) * (catalogWidth + k_Gap);
+            AddButton(RoomFurniture.Catalog[i].Name, new Vector3(x, RowY(i / 2), 0f), catalogWidth, catalogMaterial,
+                () => SpawnFromCatalog(typeIndex), 0.12f);
         }
 
         // Columna derecha: objeto seleccionado.
@@ -459,13 +461,13 @@ public class HandMenu : MonoBehaviour
             new Color(0.75f, 0.85f, 0.95f), m_PanelWidth);
     }
 
-    Button AddButton(string text, Vector3 localPosition, float width, Material material, Action onPress)
+    Button AddButton(string text, Vector3 localPosition, float width, Material material, Action onPress, float fontSize = 0.14f)
     {
         var root = CreateBox("Botón " + text, m_Panel, material);
         root.localScale = new Vector3(width, k_ButtonHeight, k_ButtonDepth);
         root.localPosition = localPosition;
         var label = CreateLabel("Texto " + text, text, localPosition + new Vector3(0f, 0f, -k_ButtonDepth * 0.5f - 0.001f),
-            0.14f, Color.white, width);
+            fontSize, Color.white, width);
 
         var button = new Button { Face = root.GetComponent<Renderer>(), Label = label, Normal = material, OnPress = onPress };
         button.Poke = CreatePokeSurface(root);

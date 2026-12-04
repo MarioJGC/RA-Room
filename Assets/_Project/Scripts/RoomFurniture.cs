@@ -25,7 +25,7 @@ public class RoomFurniture : MonoBehaviour
         public FurnitureShape Shape;
         public PlacementRule Rule;
         public Vector3 Size;   // metros (caja que lo envuelve: física y agarre)
-        public Color Color;    // color principal (tapicería, pantalla, marco, tabla, maceta)
+        public Color Color;    // color principal (tapicería, pantalla, marco, tabla, maceta, aro, pelota...)
         public float Mass;     // kg
 
         public FurnitureType(string name, FurnitureShape shape, PlacementRule rule, Vector3 size, Color color, float mass)
@@ -46,6 +46,13 @@ public class RoomFurniture : MonoBehaviour
         new FurnitureType("Cuadro", FurnitureShape.Picture, PlacementRule.Wall, new Vector3(0.6f, 0.4f, 0.03f), new Color(0.3f, 0.2f, 0.12f), 1.5f),
         new FurnitureType("Balda", FurnitureShape.Shelf, PlacementRule.Wall, new Vector3(0.8f, 0.12f, 0.25f), new Color(0.65f, 0.45f, 0.28f), 3f),
         new FurnitureType("Planta", FurnitureShape.Plant, PlacementRule.Table, new Vector3(0.25f, 0.5f, 0.25f), new Color(0.75f, 0.4f, 0.25f), 1.5f),
+        new FurnitureType("Silla", FurnitureShape.Chair, PlacementRule.Floor, new Vector3(0.45f, 0.9f, 0.5f), new Color(0.6f, 0.4f, 0.24f), 5f),
+        new FurnitureType("Cama", FurnitureShape.Bed, PlacementRule.Floor, new Vector3(1f, 0.8f, 2f), new Color(0.35f, 0.5f, 0.7f), 60f),
+        new FurnitureType("Canasta", FurnitureShape.Hoop, PlacementRule.Wall, new Vector3(0.6f, 0.55f, 0.45f), new Color(0.9f, 0.35f, 0.1f), 4f),
+        new FurnitureType("Pelota", FurnitureShape.Ball, PlacementRule.Free,
+            Vector3.one * FurnitureModels.BallDiameter, new Color(0.9f, 0.45f, 0.12f), 0.6f),
+        new FurnitureType("Diana", FurnitureShape.Dartboard, PlacementRule.Wall, new Vector3(0.45f, 0.45f, 0.04f), new Color(0.12f, 0.12f, 0.12f), 3f),
+        new FurnitureType("Dardo", FurnitureShape.Dart, PlacementRule.Free, new Vector3(0.04f, 0.04f, 0.16f), new Color(0.2f, 0.4f, 0.85f), 0.03f),
     };
 
     /// <summary>Colores que se pueden elegir desde el menú.</summary>
@@ -75,7 +82,7 @@ public class RoomFurniture : MonoBehaviour
 
     public int Count => m_Items.Count;
 
-    const int k_MaxItems = 12;            // si se supera, se borra el más antiguo
+    const int k_MaxItems = 16;            // si se supera, se borra el más antiguo
     const float k_FallLimit = 2f;         // metros por debajo del suelo para considerar que se ha caído
     const int k_MaxFalls = 3;             // caídas seguidas antes de quitar el mueble
     const float k_MinScale = 0.5f;        // tamaño mínimo y máximo al escalar con las dos manos (respecto al original)
@@ -183,6 +190,8 @@ public class RoomFurniture : MonoBehaviour
         FurnitureModels.ApplyLook(parts, item.Color, item.Finish);
         item.Placement = body.gameObject.AddComponent<FurniturePlacement>();
         item.Placement.Init(type.Name, type.Rule, type.Size);
+        if (type.Shape == FurnitureShape.Dart)
+            body.gameObject.AddComponent<DartStick>().Init(type.Size.z);
         m_Items.Add(item);
         return item;
     }
@@ -377,6 +386,8 @@ public class RoomFurniture : MonoBehaviour
         model.SetParent(go.transform, false);
         var rootScale = go.transform.localScale;
         model.localScale = new Vector3(1f / rootScale.x, 1f / rootScale.y, 1f / rootScale.z);
+        // Colliders de la plantilla (la caja del objeto), antes de añadir los propios de la canasta o la pelota.
+        var boxColliders = go.GetComponentsInChildren<Collider>(true);
         parts = FurnitureModels.Build(type.Shape, model, type.Size, type.Color);
 
         var body = go.GetComponent<Rigidbody>();
@@ -389,8 +400,11 @@ public class RoomFurniture : MonoBehaviour
 
         // El cubo del bloque "Grab Interaction" trae el collider como trigger (no choca con nada):
         // para que el mueble se apoye en la malla de la habitación tiene que ser un collider sólido.
-        foreach (var collider in go.GetComponentsInChildren<Collider>(true))
-            collider.isTrigger = false;
+        // En la canasta y la pelota la caja sigue siendo trigger (solo para cogerlos con la mano): chocan con sus
+        // colliders propios (tablero y aro, esfera), para que la pelota pueda pasar por dentro del aro y botar.
+        var ownColliders = FurnitureModels.HasOwnColliders(type.Shape);
+        foreach (var collider in boxColliders)
+            collider.isTrigger = ownColliders;
 
         // Física: cae, choca con la malla de la habitación y se queda donde se suelta.
         body.isKinematic = false;
@@ -400,6 +414,12 @@ public class RoomFurniture : MonoBehaviour
         body.angularDamping = 2f;
         body.interpolation = RigidbodyInterpolation.Interpolate;
         body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+        if (type.Rule == PlacementRule.Free)
+        {
+            // La pelota rueda y vuela: casi sin frenado.
+            body.linearDamping = 0.05f;
+            body.angularDamping = 0.3f;
+        }
 
         var grabbable = go.GetComponent<Grabbable>();
         if (grabbable != null)
